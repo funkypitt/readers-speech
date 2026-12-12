@@ -59,20 +59,37 @@ fun transcribe(modelPath: String, pcm16k: FloatArray, language: String?, prompt:
  * is still at hand: see [Voices].
  */
 class WhisperSession(modelPath: String, private val vadModelPath: String? = null, private val voices: Voices? = null) : AutoCloseable {
-    private val ptr = WhisperLib.initContext(modelPath).also { require(it != 0L) { "cannot load $modelPath" } }
+    private val ptr = WhisperLib.initContext(modelPath).also {
+        if (it == 0L) {
+            runCatching { voices?.close() }
+            throw IllegalArgumentException("cannot load $modelPath")
+        }
+    }
 
     /** Segments with times inside the piece; null when cancelled. [onProgress] gets 0–100 while it runs. */
-    fun run(pcm16k: FloatArray, language: String?, prompt: String?, onProgress: (Int) -> Unit): List<Segment>? {
+    fun run(pcm16k: FloatArray, language: String?, prompt: String?, onProgress: (Int) -> Unit): List<Segment>? =
+        run(pcm16k, language, prompt, { false }, onProgress)
+
+    /** Segments with times inside the piece; null when cancelled. Re-asserts [cancelled] while native code runs. */
+    fun run(
+        pcm16k: FloatArray,
+        language: String?,
+        prompt: String?,
+        cancelled: () -> Boolean,
+        onProgress: (Int) -> Unit,
+    ): List<Segment>? {
+        if (cancelled()) return null
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         val poll = Thread {
             while (!done.get()) {
+                if (cancelled()) WhisperLib.cancel()
                 onProgress(WhisperLib.progress())
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
             }
         }.apply { isDaemon = true; start() }
         try {
             val rc = WhisperLib.fullTranscribe(ptr, preferredThreads(), language, prompt, vadModelPath, Vad.PAD_MS, pcm16k)
-            if (rc == 1) return null
+            if (rc == 1 || cancelled()) return null
             require(rc == 0) { "whisper failed" }
             val n = WhisperLib.segmentCount(ptr)
             val segs = (0 until n).map { Segment(WhisperLib.segmentT0(ptr, it) * 10, WhisperLib.segmentT1(ptr, it) * 10, WhisperLib.segmentText(ptr, it).trim()) }
@@ -93,5 +110,7 @@ class WhisperSession(modelPath: String, private val vadModelPath: String? = null
     /** The language whisper found in the last piece (useful when it was left to detection). */
     fun language(): String = WhisperLib.detectedLanguage(ptr)
 
-    override fun close() = WhisperLib.freeContext(ptr)
+    override fun close() {
+        try { WhisperLib.freeContext(ptr) } finally { voices?.close() }
+    }
 }

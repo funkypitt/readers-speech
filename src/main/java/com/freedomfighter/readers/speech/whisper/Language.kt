@@ -93,22 +93,42 @@ object Language {
      * (offset, count → samples). Null when no speech was heard or whisper could not tell.
      * [onStep] is told 0–100.
      */
-    fun detect(session: WhisperSession, total: Long, read: (Long, Int) -> FloatArray, onStep: (Int) -> Unit = {}): Heard? {
+    fun detect(session: WhisperSession, total: Long, read: (Long, Int) -> FloatArray, onStep: (Int) -> Unit = {}): Heard? =
+        detect(session, total, read, { false }, onStep)
+
+    /** Cancellation-aware detection over a whole recording of [total] samples at 16 kHz. */
+    fun detect(
+        session: WhisperSession,
+        total: Long,
+        read: (Long, Int) -> FloatArray,
+        cancelled: () -> Boolean,
+        onStep: (Int) -> Unit,
+    ): Heard? {
+        if (cancelled()) return null
         val places = candidates(total)
-        val shares = places.mapIndexed { i, at ->
+        val shares = ArrayList<Pair<Long, Float?>>(places.size)
+        for ((i, at) in places.withIndex()) {
+            if (cancelled()) return null
             onStep(i * 30 / places.size)
-            at to session.speechShare(read(at, minOf(WINDOW.toLong(), total - at).toInt()))
+            shares.add(at to session.speechShare(read(at, minOf(WINDOW.toLong(), total - at).toInt())))
         }
         val chosen = choose(shares)
-        val guesses = chosen.mapIndexed { i, at ->
+        val guesses = ArrayList<Map<String, Float>>(chosen.size)
+        for ((i, at) in chosen.withIndex()) {
+            if (cancelled()) return null
             onStep(30 + i * 70 / chosen.size.coerceAtLeast(1))
-            session.languageProbs(read(at, minOf(WINDOW.toLong(), total - at).toInt()))
+            guesses.add(session.languageProbs(read(at, minOf(WINDOW.toLong(), total - at).toInt())))
         }
+        if (cancelled()) return null
         onStep(100)
         return combine(guesses)
     }
 
     /** The same over samples already in memory. */
     fun detect(session: WhisperSession, pcm16k: FloatArray, onStep: (Int) -> Unit = {}): Heard? =
-        detect(session, pcm16k.size.toLong(), { at, n -> pcm16k.copyOfRange(at.toInt(), (at + n).toInt()) }, onStep)
+        detect(session, pcm16k, { false }, onStep)
+
+    /** Cancellation-aware detection over samples already in memory. */
+    fun detect(session: WhisperSession, pcm16k: FloatArray, cancelled: () -> Boolean, onStep: (Int) -> Unit): Heard? =
+        detect(session, pcm16k.size.toLong(), { at, n -> pcm16k.copyOfRange(at.toInt(), (at + n).toInt()) }, cancelled, onStep)
 }

@@ -23,6 +23,7 @@ object Models {
     val ALL = listOf(NORMAL, HIGH)
     const val DEFAULT = "normal"
     private const val MIN_BYTES = 1_000_000L
+    internal fun minBytes(m: Model): Long = (m.mb * 900_000L).coerceAtLeast(MIN_BYTES)
 
     /** Older settings said base / small / medium: medium means high, the rest normal. */
     fun byKey(key: String?): Model = if (key == "high" || key == "medium") HIGH else NORMAL
@@ -30,10 +31,10 @@ object Models {
     fun file(ctx: Context, m: Model): File = ModelFiles.own(ctx, m.file)
 
     /** Whether [m] can be read, from this app's files or the sibling's. */
-    fun isDownloaded(ctx: Context, m: Model): Boolean = ModelFiles.available(ctx, m.file, MIN_BYTES)
+    fun isDownloaded(ctx: Context, m: Model): Boolean = ModelFiles.available(ctx, m.file, minBytes(m))
 
     /** [m] open for whisper, from wherever it is; null when nobody has it. */
-    fun open(ctx: Context, m: Model): ModelHandle? = ModelFiles.open(ctx, m.file, MIN_BYTES)
+    fun open(ctx: Context, m: Model): ModelHandle? = ModelFiles.open(ctx, m.file, minBytes(m))
 
     /** 0–100 while a download runs, −1 otherwise. */
     val downloading = MutableStateFlow(-1)

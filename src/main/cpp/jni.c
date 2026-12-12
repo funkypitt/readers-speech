@@ -58,7 +58,12 @@ static struct whisper_context * init_from_fd(const char * path, struct whisper_c
 JNIEXPORT jlong JNICALL
 Java_com_freedomfighter_readers_speech_whisper_WhisperLib_initContext(JNIEnv *env, jclass cls, jstring path) {
     (void) cls;
+    if (!path) return 0;
     const char *p = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!p) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return 0;
+    }
     struct whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
     struct whisper_context *ctx = strncmp(p, "/proc/self/fd/", 14) == 0 ? init_from_fd(p, cp) : whisper_init_from_file_with_params(p, cp);
@@ -77,12 +82,25 @@ JNIEXPORT jint JNICALL
 Java_com_freedomfighter_readers_speech_whisper_WhisperLib_fullTranscribe(JNIEnv *env, jclass cls, jlong ptr, jint threads, jstring language, jstring prompt, jstring vadModel, jint vadPadMs, jfloatArray audio) {
     (void) cls;
     struct whisper_context *ctx = (struct whisper_context *) ptr;
-    if (!ctx) return -1;
-    jfloat *data = (*env)->GetFloatArrayElements(env, audio, NULL);
+    if (!ctx || !audio) return -1;
     const jsize n = (*env)->GetArrayLength(env, audio);
+    if (n <= 0) return -1;
+    jfloat *data = (*env)->GetFloatArrayElements(env, audio, NULL);
+    if (!data) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return -1;
+    }
     const char *lang = language ? (*env)->GetStringUTFChars(env, language, NULL) : NULL;
-    const char *hint = prompt ? (*env)->GetStringUTFChars(env, prompt, NULL) : NULL;
-    const char *vad = vadModel ? (*env)->GetStringUTFChars(env, vadModel, NULL) : NULL;
+    const char *hint = (prompt && !(*env)->ExceptionCheck(env)) ? (*env)->GetStringUTFChars(env, prompt, NULL) : NULL;
+    const char *vad = (vadModel && !(*env)->ExceptionCheck(env)) ? (*env)->GetStringUTFChars(env, vadModel, NULL) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        if (lang) (*env)->ReleaseStringUTFChars(env, language, lang);
+        if (hint) (*env)->ReleaseStringUTFChars(env, prompt, hint);
+        if (vad) (*env)->ReleaseStringUTFChars(env, vadModel, vad);
+        (*env)->ReleaseFloatArrayElements(env, audio, data, JNI_ABORT);
+        return -1;
+    }
 
     struct whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.print_realtime = false;
@@ -202,11 +220,17 @@ Java_com_freedomfighter_readers_speech_whisper_WhisperLib_languageProbs(JNIEnv *
     (void) cls;
     struct whisper_context *ctx = (struct whisper_context *) ptr;
     if (!ctx || !audio) return NULL;
+    const jsize n = (*env)->GetArrayLength(env, audio);
+    if (n <= 0) return NULL;
     const int count = whisper_lang_max_id() + 1;
     float *probs = calloc((size_t) count, sizeof(float));
     if (!probs) return NULL;
     jfloat *data = (*env)->GetFloatArrayElements(env, audio, NULL);
-    const jsize n = (*env)->GetArrayLength(env, audio);
+    if (!data) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        free(probs);
+        return NULL;
+    }
     jfloatArray result = NULL;
     if (whisper_pcm_to_mel(ctx, data, n, threads) == 0 && whisper_lang_auto_detect(ctx, 0, threads, probs) >= 0) {
         result = (*env)->NewFloatArray(env, count);
@@ -222,7 +246,13 @@ JNIEXPORT jfloat JNICALL
 Java_com_freedomfighter_readers_speech_whisper_WhisperLib_speechShare(JNIEnv *env, jclass cls, jstring vadModel, jint threads, jfloatArray audio) {
     (void) cls;
     if (!vadModel || !audio) return -1.0f;
+    const jsize n = (*env)->GetArrayLength(env, audio);
+    if (n <= 0) return -1.0f;
     const char *path = (*env)->GetStringUTFChars(env, vadModel, NULL);
+    if (!path) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return -1.0f;
+    }
     struct whisper_vad_context_params cp = whisper_vad_default_context_params();
     cp.n_threads = threads;
     cp.use_gpu = false;
@@ -230,7 +260,11 @@ Java_com_freedomfighter_readers_speech_whisper_WhisperLib_speechShare(JNIEnv *en
     (*env)->ReleaseStringUTFChars(env, vadModel, path);
     if (!vctx) return -1.0f;
     jfloat *data = (*env)->GetFloatArrayElements(env, audio, NULL);
-    const jsize n = (*env)->GetArrayLength(env, audio);
+    if (!data) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        whisper_vad_free(vctx);
+        return -1.0f;
+    }
     float share = -1.0f;
     if (whisper_vad_detect_speech(vctx, data, n)) {
         const int frames = whisper_vad_n_probs(vctx);
@@ -257,8 +291,12 @@ Java_com_freedomfighter_readers_speech_whisper_VoicesLib_initModel(JNIEnv *env, 
     (void) cls;
     if (!bytes) return 0;
     const jsize n = (*env)->GetArrayLength(env, bytes);
+    if (n <= 0) return 0;
     jbyte *data = (*env)->GetByteArrayElements(env, bytes, NULL);
-    if (!data) return 0;
+    if (!data) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return 0;
+    }
     pyannet *m = pyannet_load(data, (size_t) n);
     (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
     if (!m) LOGI("voices: not the segmentation model (%d bytes)", (int) n);
@@ -276,7 +314,7 @@ JNIEXPORT jfloatArray JNICALL
 Java_com_freedomfighter_readers_speech_whisper_VoicesLib_run(JNIEnv *env, jclass cls, jlong ptr, jfloatArray pcm, jint offset, jint n) {
     (void) cls;
     const pyannet *m = (const pyannet *) ptr;
-    if (!m || !pcm || offset < 0 || n <= 0 || offset + n > (*env)->GetArrayLength(env, pcm)) return NULL;
+    if (!m || !pcm || offset < 0 || n <= 0 || (jlong) offset + (jlong) n > (jlong) (*env)->GetArrayLength(env, pcm)) return NULL;
     const int frames = pyannet_frames(m, n);
     if (frames <= 0) return (*env)->NewFloatArray(env, 0);
     /* only the window is copied out of the (possibly long) piece */
