@@ -12,9 +12,48 @@ import java.net.URL
  * is one that never finishes. Only a complete file is renamed into place.
  */
 object Download {
-    fun fetch(url: String, target: File, onProgress: (Int) -> Unit, cancelled: () -> Boolean) {
+    fun fetch(url: String, target: File, onProgress: (Int) -> Unit, cancelled: () -> Boolean) =
+        fetchAny(listOf(url), target, onProgress, cancelled)
+
+    /**
+     * Tries each mirror URL in [urls] in order until one succeeds or [cancelled] becomes true.
+     * Because all mirrors serve the byte-identical model file and error responses (>= 400) never
+     * touch `<target>.part`, an interrupted download from one mirror can even resume from the next.
+     */
+    fun fetchAny(urls: List<String>, target: File, onProgress: (Int) -> Unit, cancelled: () -> Boolean) {
+        require(urls.isNotEmpty()) { "no download URLs configured" }
         val tmp = File(target.parentFile, target.name + ".part")
-        fetchOnce(url, target, tmp, allowResume = true, onProgress, cancelled)
+        var lastError: Exception? = null
+        for (url in urls) {
+            if (cancelled()) return
+            try {
+                fetchOnce(url, target, tmp, allowResume = true, onProgress, cancelled)
+                return
+            } catch (e: Exception) {
+                if (cancelled()) return
+                lastError = e
+            }
+        }
+        throw (lastError ?: IllegalStateException("download failed"))
+    }
+
+    private fun openWithRedirects(url: String, range: Long, hops: Int = 0): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.connectTimeout = 20_000
+        c.readTimeout = 60_000
+        c.setRequestProperty("User-Agent", "readers-speech")
+        if (range > 0) c.setRequestProperty("Range", "bytes=$range-")
+        val code = c.responseCode
+        if (code in 301..308 && hops < 6) {
+            val loc = c.getHeaderField("Location")
+            if (!loc.isNullOrBlank()) {
+                val nextUrl = URL(URL(url), loc).toString()
+                c.disconnect()
+                return openWithRedirects(nextUrl, range, hops + 1)
+            }
+        }
+        return c
     }
 
     private fun fetchOnce(
@@ -26,11 +65,8 @@ object Download {
         cancelled: () -> Boolean,
     ) {
         var have = if (allowResume && tmp.exists()) tmp.length() else 0L
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = openWithRedirects(url, have)
         try {
-            c.instanceFollowRedirects = true; c.connectTimeout = 20_000; c.readTimeout = 60_000
-            c.setRequestProperty("User-Agent", "readers-speech")
-            if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
             val code = c.responseCode
             if (code == 416 && have > 0) {
                 val range = c.getHeaderField("Content-Range").orEmpty()

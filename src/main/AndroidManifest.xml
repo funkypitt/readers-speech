@@ -8,6 +8,7 @@
         <package android:name="com.freedomfighter.readersnotes" />
         <package android:name="com.freedomfighter.readersphone" />
         <package android:name="com.freedomfighter.readersvideoeditor" />
+        <package android:name="com.freedomfighter.readersdharma" />
     </queries>
     <application>
         <!-- Exported, but the provider itself refuses any caller not signed with our key: a

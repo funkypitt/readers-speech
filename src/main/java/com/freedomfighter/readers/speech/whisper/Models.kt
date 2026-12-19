@@ -7,9 +7,14 @@ import com.freedomfighter.readers.speech.share.ModelHandle
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
-/** A ggml Whisper model from whisper.cpp's Hugging Face repository (quantised, multilingual). */
+/** A ggml Whisper model, with primary Hugging Face URL + self-hosted GitHub & domain fallbacks. */
 data class Model(val key: String, val file: String, val mb: Int) {
     val url: String get() = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$file"
+    val urls: List<String> get() = listOf(
+        url,
+        "${ModelFiles.MIRROR_GITHUB_BASE}/$file",
+        "${ModelFiles.MIRROR_DOMAIN_BASE}/$file",
+    )
 }
 
 /**
@@ -33,18 +38,32 @@ object Models {
     /** Whether [m] can be read, from this app's files or the sibling's. */
     fun isDownloaded(ctx: Context, m: Model): Boolean = ModelFiles.available(ctx, m.file, minBytes(m))
 
+    /** The sibling package that holds [m] when this app does not, else null. */
+    fun sharedFrom(ctx: Context, m: Model): String? =
+        ModelFiles.holder(ctx, m.file, minBytes(m))?.takeIf { it != ctx.packageName }
+
+    /** Delete our own copy (and any `.part`) of [m] to reclaim storage. */
+    fun remove(ctx: Context, m: Model): Boolean {
+        val f = file(ctx, m)
+        val p = File(f.parentFile, f.name + ".part")
+        val a = f.delete()
+        val b = p.delete()
+        ModelFiles.refresh()
+        return a || b
+    }
+
     /** [m] open for whisper, from wherever it is; null when nobody has it. */
     fun open(ctx: Context, m: Model): ModelHandle? = ModelFiles.open(ctx, m.file, minBytes(m))
 
     /** 0–100 while a download runs, −1 otherwise. */
     val downloading = MutableStateFlow(-1)
 
-    /** Fetch [m] into this app's files, carrying on from an interrupted attempt. */
+    /** Fetch [m] into this app's files, carrying on from an interrupted attempt and falling back to mirrors. */
     fun download(ctx: Context, m: Model, onProgress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false }) {
         if (isDownloaded(ctx, m)) return
         downloading.value = 0
         try {
-            Download.fetch(m.url, file(ctx, m), { downloading.value = it; onProgress(it) }, cancelled)
+            Download.fetchAny(m.urls, file(ctx, m), { downloading.value = it; onProgress(it) }, cancelled)
         } finally { downloading.value = -1; ModelFiles.refresh() }
     }
 

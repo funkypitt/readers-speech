@@ -84,7 +84,8 @@ object TranslateModel {
             throw IllegalStateException("not enough space: ${(NEEDED_BYTES - have) / 1_000_000} MB needed")
         downloading.value = 0
         try {
-            Download.fetch(URL_STR, target, { downloading.value = it; onProgress(it) }, cancelled)
+            val urls = listOf(URL_STR, "${ModelFiles.MIRROR_DOMAIN_BASE}/$FILE")
+            Download.fetchAny(urls, target, { downloading.value = it; onProgress(it) }, cancelled)
         } finally { downloading.value = -1; ModelFiles.refresh() }
     }
 

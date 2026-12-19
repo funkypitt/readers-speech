@@ -97,5 +97,73 @@ class DownloadTest {
     @Test fun modelMinBytesRejectsTruncatedFiles() {
         assertTrue(Models.minBytes(Models.NORMAL) in 150_000_000L..190_000_000L)
         assertTrue(Models.minBytes(Models.HIGH) in 500_000_000L..574_000_000L)
+        assertEquals(3, Models.NORMAL.urls.size)
+        assertTrue(Models.HIGH.urls[1].contains("github.com/funkypitt/readers-speech/releases/download/models-v1/ggml-large-v3-turbo-q5_0.bin"))
+        assertTrue(Models.HIGH.urls[2].contains("gallaz.ch/models/ggml-large-v3-turbo-q5_0.bin"))
+        assertTrue("com.freedomfighter.readersdharma" in ModelFiles.SIBLINGS)
+    }
+
+    @Test fun fetchAnyFallsBackAcross404AndFollows302Redirect() {
+        val payload = ByteArray(2048) { (it * 13).toByte() }
+        val mirrorRequests = AtomicInteger(0)
+        val (mirrorSs, _) = serve(payload, mirrorRequests)
+
+        val deadSs = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            while (!deadSs.isClosed) {
+                val sock = try { deadSs.accept() } catch (_: Exception) { break }
+                sock.use { s ->
+                    val r = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.US_ASCII))
+                    while (true) { if ((r.readLine() ?: "").isEmpty()) break }
+                    s.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val redirectSs = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            while (!redirectSs.isClosed) {
+                val sock = try { redirectSs.accept() } catch (_: Exception) { break }
+                sock.use { s ->
+                    val r = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.US_ASCII))
+                    while (true) { if ((r.readLine() ?: "").isEmpty()) break }
+                    val loc = "http://127.0.0.1:${mirrorSs.localPort}/model.bin"
+                    s.getOutputStream().write("HTTP/1.1 302 Found\r\nLocation: $loc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val dir = Files.createTempDirectory("dl-fallback").toFile()
+        try {
+            val target = java.io.File(dir, "model.bin")
+            Download.fetchAny(
+                listOf(
+                    "http://127.0.0.1:${deadSs.localPort}/dead.bin",
+                    "http://127.0.0.1:${redirectSs.localPort}/redirect.bin",
+                ),
+                target,
+                {},
+                { false },
+            )
+            assertEquals(1, mirrorRequests.get())
+            assertTrue(target.isFile)
+            assertArrayEquals(payload, target.readBytes())
+        } finally {
+            deadSs.close()
+            redirectSs.close()
+            mirrorSs.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun identifyMagicAndSlotRecognisesWhisperAndGgufModelsAndRejectsNoise() {
+        val ggml = "lmgg".toByteArray(Charsets.US_ASCII)
+        val gguf = "GGUF".toByteArray(Charsets.US_ASCII)
+        assertEquals("ggml-small-q5_1.bin", ModelFiles.identifyMagicAndSlot(ggml, 190_000_000L, "ggml-small-q5_1 (1).bin"))
+        assertEquals("ggml-large-v3-turbo-q5_0.bin", ModelFiles.identifyMagicAndSlot(ggml, 574_000_000L, "whisper.bin"))
+        assertEquals("qwen2.5-3b-instruct-q4_k_m.gguf", ModelFiles.identifyMagicAndSlot(gguf, 2_105_000_000L, "qwen.gguf"))
+        assertEquals("gemma-3-4b-it-Q4_K_M.gguf", ModelFiles.identifyMagicAndSlot(gguf, 2_490_000_000L, "gemma.gguf"))
+        assertEquals(null, ModelFiles.identifyMagicAndSlot("<!DO".toByteArray(), 190_000_000L))
+        assertEquals(null, ModelFiles.identifyMagicAndSlot(ggml, 50_000L))
     }
 }
